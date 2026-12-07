@@ -116,7 +116,7 @@ export async function serveMarkdown(
   await listenWithFallback(server, host, port);
 
   if (reloadEnabled) {
-    live = attachLiveReload(server, directory);
+    live = attachLiveReload(server, directory, { all });
   }
 
   // When port=0, server.listen picks a free port — read the actual one.
