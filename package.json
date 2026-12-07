@@ -76,7 +76,6 @@
     "vitest": "^4.1.5"
   },
   "dependencies": {
-    "chokidar": "^5.0.0",
     "commander": "^14.0.3",
     "markdown-it": "^14.1.1",
     "markdown-it-anchor": "^9.2.0",

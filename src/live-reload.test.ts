@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { isIgnoredPath } from "./live-reload.js";
 import { type ServerHandle, serveMarkdown } from "./server.js";
 
 let dir: string;
@@ -45,7 +46,7 @@ describe("live reload", () => {
       ws.on("message", (data) => ok(data.toString()));
     });
 
-    // Give chokidar's awaitWriteFinish a chance to settle, then write.
+    // Give the watcher a moment to start, then write.
     await new Promise((r) => setTimeout(r, 100));
     writeFileSync(join(dir, "README.md"), "# v2\n");
 
@@ -59,6 +60,44 @@ describe("live reload", () => {
     expect(message).toBe("reload");
     ws.close();
   }, 10_000);
+});
+
+describe("live reload ignore rules", () => {
+  it("ignores dotfiles and conventional build/dep dirs", () => {
+    expect(isIgnoredPath("node_modules/foo/README.md")).toBe(true);
+    expect(isIgnoredPath("pkg/node_modules/foo/index.js")).toBe(true);
+    expect(isIgnoredPath(".git/index")).toBe(true);
+    expect(isIgnoredPath("docs/.DS_Store")).toBe(true);
+    expect(isIgnoredPath("dist/out.js")).toBe(true);
+    expect(isIgnoredPath("docs\\node_modules\\a.md")).toBe(true);
+  });
+
+  it("does not ignore regular files", () => {
+    expect(isIgnoredPath("README.md")).toBe(false);
+    expect(isIgnoredPath("docs/guide.md")).toBe(false);
+    expect(isIgnoredPath("distribution/notes.md")).toBe(false);
+  });
+
+  it("does not broadcast for changes inside node_modules", async () => {
+    mkdirSync(join(dir, "node_modules"));
+    const wsUrl = handle.url.replace(/^http/, "ws").replace(/README\.md$/, "");
+    const ws = new WebSocket(`${wsUrl}__mdbrowse_livereload`);
+    await new Promise<void>((ok, fail) => {
+      ws.on("open", () => ok());
+      ws.on("error", fail);
+    });
+    let received = false;
+    ws.on("message", () => {
+      received = true;
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(join(dir, "node_modules", "x.md"), "# ignored\n");
+    await new Promise((r) => setTimeout(r, 500));
+
+    expect(received).toBe(false);
+    ws.close();
+  });
 });
 
 describe("live reload disabled", () => {
