@@ -8,7 +8,7 @@ import mime from "mime-types";
 import open from "open";
 import { detectCodeLanguage, wrapAsFencedMarkdown } from "./code.js";
 import { escapeHtml, type LayoutValues, renderLayout } from "./layout.js";
-import { attachLiveReload, type LiveReloadHandle } from "./live-reload.js";
+import { attachLiveReload, type LiveReloadHandle, type PageDeps } from "./live-reload.js";
 import { detectGitHubRepository } from "./plugins/git-remote.js";
 import { createRendererWithHighlighting, type RenderOptions, render } from "./render.js";
 import { renderTree } from "./render-tree.js";
@@ -24,9 +24,10 @@ export interface ServeOptions {
   /** Wrap content in the GitHub bounding box. Default true. */
   boundingBox?: boolean;
   /**
-   * Enable live reload — `chokidar` watches `directory`, a websocket
-   * broadcasts `"reload"` on changes, and rendered pages get a small
-   * client snippet injected. Default true.
+   * Enable live reload — `fs.watch` watches `directory`, a websocket
+   * broadcasts the changed paths, and rendered pages get a small client
+   * snippet that reloads only when something the page shows changed.
+   * Default true.
    */
   reload?: boolean;
   /**
@@ -256,7 +257,7 @@ async function handle(
     if (HTML_RE.test(filePath)) {
       const source = await readFile(filePath, "utf8");
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(live ? live.injectInto(source) : source);
+      res.end(live ? live.injectInto(source, { files: [filePath] }) : source);
       return;
     }
     if (/\.svg$/i.test(filePath)) return serveFile(res, filePath);
@@ -377,6 +378,7 @@ async function serveMarkdownFile(
     source,
     all,
     code,
+    { files: [filePath] },
   );
 }
 
@@ -412,6 +414,7 @@ async function serveCodeFile(
     source,
     all,
     code,
+    { files: [filePath] },
   );
 }
 
@@ -439,6 +442,7 @@ function serveDirectoryListing(
     null,
     all,
     code,
+    { dirs: [dirPath] },
   );
 }
 
@@ -492,6 +496,7 @@ async function servePage(
   sourceToEmbed: string | null,
   all: boolean,
   code: boolean,
+  deps: PageDeps,
 ): Promise<void> {
   const { html, title } = render(md, source);
 
@@ -522,7 +527,7 @@ async function servePage(
     BoundingBox: boundingBox,
   };
   let out = renderLayout(values);
-  if (live) out = live.injectInto(out);
+  if (live) out = live.injectInto(out, deps);
 
   setNoCacheHeaders(res);
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

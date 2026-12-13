@@ -1,5 +1,6 @@
 import { type FSWatcher, watch } from "node:fs";
 import type { Server } from "node:http";
+import { relative, sep } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import { DEFAULT_IGNORED_DIRS } from "./tree.js";
 
@@ -8,22 +9,53 @@ const DEBOUNCE_MS = 50;
 
 /**
  * Client snippet served inline in every rendered HTML page when live
- * reload is enabled. Connects to the websocket; reloads on `reload`;
- * auto-reconnects on disconnect (helps when the server restarts).
+ * reload is enabled. Connects to the websocket and reloads only when a
+ * changed path is one the page depends on: its own source file, any
+ * same-origin subresource it loaded (images, CSS, JS, fetched data), or —
+ * for directory listings — a direct child of the listed directory.
+ * Auto-reconnects on disconnect (helps when the server restarts).
  *
- * Inlined as a string instead of shipping a separate /static/ file so the
- * server can decide per-render whether to inject it (no JS shipped when
- * `--no-reload` is set).
+ * `__DEPS__` is replaced per page with a JSON `{ files, dirs }` of URL
+ * paths (see `PageDeps`).
  */
-export const CLIENT_SNIPPET = `
+const CLIENT_TEMPLATE = `
 <script>
 (function () {
   var path = ${JSON.stringify(WS_PATH)};
+  var deps = __DEPS__;
+  try { performance.setResourceTimingBufferSize(2000); } catch (e) {}
+  function decode(p) {
+    try { return decodeURIComponent(p); } catch (e) { return p; }
+  }
+  function watchedFiles() {
+    var set = {};
+    deps.files.forEach(function (f) { set[f] = true; });
+    try {
+      performance.getEntriesByType("resource").forEach(function (entry) {
+        var u = new URL(entry.name, location.href);
+        if (u.origin === location.origin) set[decode(u.pathname)] = true;
+      });
+    } catch (e) {}
+    return set;
+  }
+  function affected(paths) {
+    if (!paths) return true;
+    var files = watchedFiles();
+    for (var i = 0; i < paths.length; i++) {
+      var p = paths[i];
+      if (files[p]) return true;
+      var parent = p.slice(0, p.lastIndexOf("/") + 1);
+      if (deps.dirs.indexOf(parent) !== -1) return true;
+    }
+    return false;
+  }
   function connect() {
     var url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + path;
     var ws = new WebSocket(url);
     ws.onmessage = function (ev) {
-      if (ev.data === "reload") location.reload();
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg && msg.type === "change" && affected(msg.paths)) location.reload();
     };
     ws.onclose = function () {
       setTimeout(connect, 500);
@@ -34,9 +66,27 @@ export const CLIENT_SNIPPET = `
 </script>
 `;
 
+/**
+ * What a rendered page shows, as absolute filesystem paths. A change to one
+ * of `files`, or to a direct child of one of `dirs`, reloads the page.
+ */
+export interface PageDeps {
+  files?: string[];
+  dirs?: string[];
+}
+
+/** Message broadcast on changes. `paths: null` means "unknown — reload everything". */
+export interface ChangeMessage {
+  type: "change";
+  paths: string[] | null;
+}
+
 export interface LiveReloadHandle {
-  /** Inject before `</body>` (or anywhere in the page) when reload is on. */
-  injectInto(html: string): string;
+  /**
+   * Inject the client before `</body>` (or anywhere in the page) when reload
+   * is on. `deps` lists what the page shows; it only reloads when those change.
+   */
+  injectInto(html: string, deps: PageDeps): string;
   /** Stop watcher and websocket server. */
   close(): Promise<void>;
 }
@@ -48,8 +98,10 @@ export interface LiveReloadOptions {
 
 /**
  * Wire a recursive `fs.watch` + a websocket server onto an existing
- * http.Server and broadcast `"reload"` to every connected client when
- * anything under `directory` changes. Mirrors `aarol/reload` in go-grip.
+ * http.Server and broadcast the changed URL paths (a `ChangeMessage`) to
+ * every connected client when anything under `directory` changes. Each page
+ * decides for itself whether the change affects it, so editing one file
+ * doesn't reload tabs showing other files.
  *
  * Native recursive `fs.watch` is used instead of chokidar because chokidar
  * holds one file descriptor per watched file on macOS, which hits EMFILE on
@@ -75,11 +127,12 @@ export function attachLiveReload(
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
-  function broadcast(): void {
+  function broadcast(paths: string[] | null): void {
+    const message = JSON.stringify({ type: "change", paths } satisfies ChangeMessage);
     for (const client of wss.clients) {
       if (client.readyState === 1 /* OPEN */) {
         try {
-          client.send("reload");
+          client.send(message);
         } catch {
           /* client died; keep going */
         }
@@ -87,22 +140,28 @@ export function attachLiveReload(
     }
   }
 
-  // Editors often emit several events per save (write + rename + chmod);
-  // coalesce them into a single reload.
+  // Editors often emit several events per save (write + rename + chmod),
+  // and bulk operations touch many files; coalesce them into one message.
   let timer: NodeJS.Timeout | null = null;
-  function scheduleBroadcast(): void {
+  let pending: Set<string> | null = new Set();
+  function scheduleBroadcast(filename: string | null): void {
+    if (filename === null) pending = null;
+    else pending?.add(toUrlPath(filename));
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      broadcast();
+      const paths = pending ? [...pending] : null;
+      pending = new Set();
+      broadcast(paths);
     }, DEBOUNCE_MS);
   }
 
   let watcher: FSWatcher | null = null;
   try {
     watcher = watch(directory, { recursive: true, persistent: false }, (_event, filename) => {
-      if (filename && !all && isIgnoredPath(filename.toString())) return;
-      scheduleBroadcast();
+      const name = filename ? filename.toString() : null;
+      if (name && !all && isIgnoredPath(name)) return;
+      scheduleBroadcast(name);
     });
     watcher.on("error", (err) => {
       console.warn(`[mdbrowse] live reload watcher error, auto-reload disabled: ${err.message}`);
@@ -116,8 +175,8 @@ export function attachLiveReload(
   }
 
   return {
-    injectInto(html: string): string {
-      return injectBeforeBodyClose(html, CLIENT_SNIPPET);
+    injectInto(html: string, deps: PageDeps): string {
+      return injectBeforeBodyClose(html, clientSnippet(directory, deps));
     },
     async close(): Promise<void> {
       if (timer) clearTimeout(timer);
@@ -135,6 +194,23 @@ export function attachLiveReload(
       });
     },
   };
+}
+
+export function clientSnippet(directory: string, deps: PageDeps): string {
+  const toUrl = (p: string) => toUrlPath(relative(directory, p));
+  const json = JSON.stringify({
+    files: (deps.files ?? []).map(toUrl),
+    dirs: (deps.dirs ?? []).map((d) => {
+      const url = toUrl(d);
+      return url.endsWith("/") ? url : `${url}/`;
+    }),
+  }).replace(/</g, "\\u003c");
+  return CLIENT_TEMPLATE.replace("__DEPS__", () => json);
+}
+
+/** Watcher-relative filesystem path → URL path (`docs\\a.md` → `/docs/a.md`). */
+export function toUrlPath(relPath: string): string {
+  return `/${relPath.split(sep).join("/").replace(/^\/+/, "")}`;
 }
 
 function injectBeforeBodyClose(html: string, snippet: string): string {

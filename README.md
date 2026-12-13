@@ -6,7 +6,7 @@ What you get out of the box:
 
 - a **file-tree sidebar** that scans the served directory and highlights the current file
 - a **⌘K / Ctrl+K file picker** with fzf-style subsequence matching across filenames + folders
-- **websocket live reload** across the whole tree on save (not just the open file)
+- **websocket live reload** scoped to what each tab shows: the open file plus the images, stylesheets, scripts and data it loaded, so edits elsewhere in the tree don't refresh it
 - **synthetic directory listings** when a folder has no `README.md`, so URLs never dead-end on a 404
 - **GitHub-flavored alerts** (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`) with the real octicon SVGs
 - **dual-theme syntax highlighting** via [shiki](https://shiki.style) — one render serves both `github-light` and `github-dark`, swaps via CSS variables
@@ -95,7 +95,7 @@ Options:
 - 🌗 **Light/dark theme toggle** with system-preference detection
 - 📁 **File-tree sidebar** — automatically built from the served directory, current file highlighted
 - 🔍 **File search** — `Cmd+K` / `Ctrl+K` opens a fzf-style picker that matches filenames and folder names; arrow keys + Enter to jump
-- 🔄 **Live reload** over websocket on file changes (disable with `--no-reload`)
+- 🔄 **Live reload** over websocket, only for tabs whose file (or one of its assets) changed (disable with `--no-reload`)
 - 😀 **GitHub emoji shortcodes** (`:ship:` → 🚢)
 - 🚫 **No external API calls** — works fully offline
 
