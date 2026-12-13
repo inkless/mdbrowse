@@ -35,14 +35,14 @@ test("page does not reload when an unrelated file changes", async ({ page }) => 
     await page.goto("/docs/guide.md");
     await expect(page.locator(".markdown-body")).toContainText("reload-sentinel-original");
     await page.evaluate(() => {
-      (window as unknown as { __sentinel: boolean }).__sentinel = true;
+      (globalThis as unknown as { __sentinel: boolean }).__sentinel = true;
     });
 
     await writeFile(CHANGELOG_PATH, `${original}\nunrelated edit\n`, "utf8");
     await page.waitForTimeout(1_000);
 
     const survived = await page.evaluate(
-      () => (window as unknown as { __sentinel?: boolean }).__sentinel === true,
+      () => (globalThis as unknown as { __sentinel?: boolean }).__sentinel === true,
     );
     expect(survived).toBe(true);
   } finally {
