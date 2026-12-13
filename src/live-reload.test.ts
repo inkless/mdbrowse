@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { isIgnoredPath } from "./live-reload.js";
+import { clientSnippet, isIgnoredPath, toUrlPath } from "./live-reload.js";
 import { type ServerHandle, serveMarkdown } from "./server.js";
 
 let dir: string;
@@ -33,7 +33,13 @@ describe("live reload", () => {
     expect(body).toContain("location.reload");
   });
 
-  it("broadcasts reload over the websocket on file change", async () => {
+  it("embeds the page's own file in the client snippet", async () => {
+    const res = await fetch(handle.url);
+    const body = await res.text();
+    expect(body).toContain('"files":["/README.md"]');
+  });
+
+  it("broadcasts the changed path over the websocket on file change", async () => {
     const wsUrl = handle.url.replace(/^http/, "ws").replace(/README\.md$/, "");
     const ws = new WebSocket(`${wsUrl}__mdbrowse_livereload`);
 
@@ -48,7 +54,9 @@ describe("live reload", () => {
 
     // Give the watcher a moment to start, then write.
     await new Promise((r) => setTimeout(r, 100));
-    writeFileSync(join(dir, "README.md"), "# v2\n");
+    mkdirSync(join(dir, "docs"));
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(join(dir, "docs", "guide.md"), "# v2\n");
 
     const message = await Promise.race([
       reloadPromise,
@@ -57,9 +65,40 @@ describe("live reload", () => {
       ),
     ]);
 
-    expect(message).toBe("reload");
+    const parsed = JSON.parse(message);
+    expect(parsed.type).toBe("change");
+    // The docs/ mkdir may land in the same or an earlier batch.
+    const later = await new Promise<string[]>((ok) => {
+      if (parsed.paths.includes("/docs/guide.md")) ok(parsed.paths);
+      ws.on("message", (data) => {
+        const next = JSON.parse(data.toString());
+        if (next.paths.includes("/docs/guide.md")) ok(next.paths);
+      });
+    });
+    expect(later).toContain("/docs/guide.md");
     ws.close();
   }, 10_000);
+});
+
+describe("client snippet deps", () => {
+  it("converts filesystem paths to URL paths", () => {
+    const snippet = clientSnippet("/srv/root", {
+      files: ["/srv/root/docs/a b.md"],
+      dirs: ["/srv/root", "/srv/root/docs"],
+    });
+    expect(snippet).toContain('"files":["/docs/a b.md"]');
+    expect(snippet).toContain('"dirs":["/","/docs/"]');
+  });
+
+  it("escapes markup in embedded paths", () => {
+    const snippet = clientSnippet("/srv/root", { files: ["/srv/root/</script>.md"] });
+    expect(snippet).not.toContain("</script>.md");
+  });
+
+  it("maps watcher-relative names to URL paths", () => {
+    expect(toUrlPath("README.md")).toBe("/README.md");
+    expect(toUrlPath("docs/guide.md")).toBe("/docs/guide.md");
+  });
 });
 
 describe("live reload ignore rules", () => {
